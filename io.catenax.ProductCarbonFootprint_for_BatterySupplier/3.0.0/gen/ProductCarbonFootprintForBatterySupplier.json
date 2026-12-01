@@ -1,0 +1,42 @@
+{
+  "manufacturerPartId" : "JxkyvRnL",
+  "legalBpn" : "BPNLvTRhoMoCIR3u",
+  "productQualityParameter" : [ "RYtGKbgicZaHCBRQDSx" ],
+  "cxPCFValues" : {
+    "pcfPerformanceClass" : "B+",
+    "webLinkToCarbonFootPrintStudy" : "https://www.example.com/study.pdf",
+    "sharesPerStage" : {
+      "stage1RawMaterialAquisitionPreProcessing" : {
+        "stageValue" : -1.653179E38
+      },
+      "stage2MainProductProduction" : {
+        "stageValue" : 6.9844425E37
+      },
+      "absPcfValue" : {
+        "stageValue" : 3.0985046E38
+      },
+      "stage3Distribution" : {
+        "stageValue" : 3.376188E38
+      },
+      "stage4EndOfLifeRecycling" : {
+        "stageValue" : -1.0120577E38
+      },
+      "declaredUnit" : "eOMtThyhVNLWUZNRcBaQKxI"
+    }
+  },
+  "validityPeriod" : {
+    "validityPeriodStart" : "2026-07-01T16:27:00.990+02:00",
+    "validityPeriodEnd" : "2026-07-01T16:27:00.990+02:00"
+  },
+  "customerPartID" : "yedUsFwdkelQbxeTeQOvaScfqIOOmaa",
+  "siteBpn" : "BPNSW7Qo8NLm358n",
+  "primaryDataShare" : 56.12,
+  "geographicalRepresentativeness" : 3,
+  "dataQualityRating" : 4,
+  "contentCO2Metals" : [ "VLhpfQGTMDYpsBZxvfBoeygjb" ],
+  "secondaryEmissionFactorSources" : [ {
+    "secondaryEmissionFactorSource" : "ecoinvent 3.8"
+  } ],
+  "timerelatedRepresentativeness" : 2,
+  "technologicalRepresentativeness" : 2
+}
