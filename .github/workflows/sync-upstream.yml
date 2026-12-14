@@ -1,85 +1,128 @@
-name: Sync Fork with Upstream (preserve workflows)
+name: Sync Fork with Upstream
+
+# Merges upstream main into this fork every day.
+#
+# Upstream regularly changes files under .github/workflows. Pushing commits
+# that touch workflow files needs the `workflows` permission, which
+# GITHUB_TOKEN can never be granted, so the push uses a short-lived token from
+# the org's sync GitHub App instead. Setup (per repository):
+#   - variable SYNC_APP_CLIENT_ID   : the App's Client ID
+#   - secret   SYNC_APP_PRIVATE_KEY : a private key generated for the App
+#   - the App is installed on this repository with
+#     Contents: read & write and Workflows: read & write
+#
+# FORK_OWNED_PATHS stay exactly as they were on the fork before the merge:
+# upstream edits, additions and deletions under them are dropped. Conflicts
+# anywhere else are resolved in favour of upstream.
 
 on:
   schedule:
     - cron: '0 3 * * *'     # Runs every day at 3 AM UTC
   workflow_dispatch:         # Allows manual trigger
 
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  UPSTREAM_URL: https://github.com/eclipse-tractusx/sldt-semantic-models.git
+  UPSTREAM_BRANCH: main
+  FORK_BRANCH: main
+  # Space-separated. The fork runs its own CI: everything under .github plus
+  # generate.sh, which its artifact-generation workflows call (upstream has
+  # since removed it).
+  FORK_OWNED_PATHS: .github generate.sh
+
 jobs:
   sync:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
 
     steps:
-      - name: Checkout fork main
-        uses: actions/checkout@v4
+      - name: Create GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3.4.0
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          client-id: ${{ vars.SYNC_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+
+      - name: Checkout fork
+        uses: actions/checkout@v7.0.1
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          ref: ${{ env.FORK_BRANCH }}
           fetch-depth: 0
-          ref: main
 
       - name: Configure Git
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
+          user_id=$(gh api "/users/${APP_SLUG}[bot]" --jq .id)
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${user_id}+${APP_SLUG}[bot]@users.noreply.github.com"
 
-      - name: Add upstream remote
-        run: git remote add upstream https://github.com/eclipse-tractusx/sldt-semantic-models.git
-
-      - name: Fetch upstream main
-        run: git fetch upstream main
-
-      - name: Backup fork's workflow files
+      - name: Merge upstream
         run: |
-          mkdir -p /tmp/workflows-backup
-          if [ -d ".github/workflows" ]; then
-            cp -r .github/workflows/* /tmp/workflows-backup/ 2>/dev/null || true
-            echo "Backed up workflow files:"
-            ls -la /tmp/workflows-backup/
-          fi
+          set -euo pipefail
 
-      - name: Merge upstream (prefer upstream for conflicts)
-        run: |
-          set -e
-          
-          # Check if there are upstream changes
-          if git merge-base --is-ancestor upstream/main HEAD; then
+          git remote add upstream "$UPSTREAM_URL"
+          git fetch --no-tags upstream "$UPSTREAM_BRANCH"
+          upstream_ref="upstream/$UPSTREAM_BRANCH"
+
+          if git merge-base --is-ancestor "$upstream_ref" HEAD; then
             echo "Already up to date with upstream."
             exit 0
           fi
-          
-          # Merge upstream, auto-resolve conflicts in favor of upstream
-          if git merge upstream/main -m "Merge upstream/main into main" --no-edit; then
-            echo "Merge completed successfully."
+
+          fork_head=$(git rev-parse HEAD)
+          upstream_short=$(git rev-parse --short "$upstream_ref")
+
+          if git merge --no-ff --no-commit "$upstream_ref"; then
+            echo "Merged cleanly."
           else
-            echo "Merge conflicts detected, resolving in favor of upstream..."
-            # For conflicts, take upstream's version
-            git checkout --theirs . 2>/dev/null || true
-            git add -A
-            git commit -m "Merge upstream/main into main (auto-resolved conflicts)" --no-edit || true
+            echo "Conflicts, taking upstream's side for:"
+            # Collect the paths before touching the index; ls-files never
+            # takes the index lock. Entries are "<mode> <sha> <stage>\t<path>".
+            mapfile -d '' -t entries < <(git ls-files --unmerged -z)
+            declare -A seen=()
+            for entry in "${entries[@]}"; do
+              path=${entry#*$'\t'}
+              [[ -n ${seen[$path]:-} ]] && continue
+              seen[$path]=1
+              echo "  $path"
+              if git cat-file -e "MERGE_HEAD:$path" 2>/dev/null; then
+                git checkout MERGE_HEAD -- "$path"
+              else
+                git rm --quiet -- "$path"
+              fi
+            done
           fi
 
-      - name: Restore fork's workflow files
-        run: |
-          if [ -d "/tmp/workflows-backup" ] && [ "$(ls -A /tmp/workflows-backup 2>/dev/null)" ]; then
-            mkdir -p .github/workflows
-            cp -r /tmp/workflows-backup/* .github/workflows/
-            echo "Restored workflow files:"
-            ls -la .github/workflows/
-            
-            # Commit if there are changes
-            if ! git diff --quiet .github/workflows/ || ! git diff --cached --quiet .github/workflows/; then
-              git add .github/workflows/
-              git commit -m "Restore fork's custom workflow files" || true
-            fi
+          # Put fork-owned paths back exactly as they were before the merge
+          # (git restore removes files upstream added under them, too).
+          read -ra owned <<< "$FORK_OWNED_PATHS"
+          git restore --source="$fork_head" --staged --worktree -- "${owned[@]}"
+
+          if git ls-files --unmerged | grep -q .; then
+            echo "::error::Unresolved conflicts remain"
+            git status
+            exit 1
           fi
+
+          git commit --no-edit \
+            -m "Merge upstream/$UPSTREAM_BRANCH ($upstream_short) into $FORK_BRANCH" \
+            -m "Fork-owned paths kept as-is: $FORK_OWNED_PATHS"
+          echo "Changes on $FORK_BRANCH:"
+          git diff --stat HEAD^1 HEAD | tail -n 1
 
       - name: Push to fork
         run: |
-          if git log origin/main..main --oneline | grep -q .; then
-            echo "Pushing changes to origin/main..."
-            git push origin main
+          if git log --oneline "origin/$FORK_BRANCH..HEAD" | grep -q .; then
+            git push origin "HEAD:$FORK_BRANCH"
           else
             echo "No changes to push."
           fi
